@@ -17,9 +17,11 @@
 package com.android.systemui.ax
 
 import android.app.UiModeManager
+import android.content.BroadcastReceiver
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.hardware.SensorPrivacyManager
 import android.hardware.display.ColorDisplayManager
@@ -27,11 +29,13 @@ import android.media.AudioManager
 import android.media.projection.StopReason
 import android.net.TetheringManager
 import android.nfc.NfcAdapter
+import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.RemoteException
 import android.os.ServiceManager
+import android.os.SystemClock
 import android.os.UserHandle
 import android.os.Vibrator
 import android.provider.Settings
@@ -44,7 +48,10 @@ import com.android.axion.platform.AxPlatformFeature
 import com.android.internal.util.ScreenshotHelper
 import com.android.settingslib.bluetooth.CachedBluetoothDevice
 import com.android.settingslib.bluetooth.LocalBluetoothManager
+import com.android.systemui.broadcast.BroadcastDispatcher
 import com.android.systemui.dagger.SysUISingleton
+import java.util.concurrent.CopyOnWriteArrayList
+import com.android.systemui.doze.AodScheduleController
 import com.android.systemui.screenrecord.ScreenRecordUxController
 import com.android.systemui.statusbar.connectivity.AccessPointController
 import com.android.systemui.statusbar.connectivity.NetworkController
@@ -70,6 +77,7 @@ import lineageos.providers.LineageSettings
 class AxPlatformFeatureController @Inject constructor(
     private val context: Context,
     private val stateManager: AxPlatformStateManager,
+    private val customTileController: AxCustomTileController,
     private val networkController: NetworkController,
     private val accessPointController: AccessPointController,
     private val bluetoothController: BluetoothController,
@@ -86,11 +94,10 @@ class AxPlatformFeatureController @Inject constructor(
     private val securityController: SecurityController,
     private val castController: CastController,
     private val screenRecordUxController: ScreenRecordUxController,
-    powerManager: PowerManager,
+    private val aodScheduleController: AodScheduleController,
+    internal val caffeineController: AxCaffeineController,
 ) {
 
-    internal val wakeLock: PowerManager.WakeLock =
-        powerManager.newWakeLock(PowerManager.FULL_WAKE_LOCK, "AxPlatform:Caffeine")
     internal val dreamManager: IDreamManager? =
         IDreamManager.Stub.asInterface(ServiceManager.getService("dreams"))
     internal val lineageHardware: LineageHardwareManager? = try {
@@ -142,11 +149,20 @@ class AxPlatformFeatureController @Inject constructor(
             ),
             FeatureHandler(
                 AxPlatformFeature.HOTSPOT,
-                toggle = { hotspotController.setHotspotEnabled(!featureState(AxPlatformFeature.HOTSPOT).isEnabled) },
-                setEnabled = hotspotController::setHotspotEnabled,
+                toggle = {
+                    if (!dataSaverController.isDataSaverEnabled) {
+                        hotspotController.setHotspotEnabled(!hotspotController.isHotspotEnabled)
+                    }
+                },
+                setEnabled = { enabled ->
+                    if (!enabled || !dataSaverController.isDataSaverEnabled) {
+                        hotspotController.setHotspotEnabled(enabled)
+                    }
+                },
             ),
             FeatureHandler(
                 AxPlatformFeature.FLASHLIGHT,
+                isSupported = { flashlightController.hasFlashlight() },
                 toggle = { setFlashlightEnabled(!flashlightController.isEnabled) },
                 setEnabled = ::setFlashlightEnabled,
             ),
@@ -162,8 +178,16 @@ class AxPlatformFeatureController @Inject constructor(
             ),
             FeatureHandler(
                 AxPlatformFeature.BATTERY_SAVER,
-                toggle = { batteryController.setPowerSaveMode(!batteryController.isPowerSave) },
-                setEnabled = batteryController::setPowerSaveMode,
+                toggle = {
+                    if (!batteryController.isPluggedIn) {
+                        batteryController.setPowerSaveMode(!batteryController.isPowerSave)
+                    }
+                },
+                setEnabled = { enabled ->
+                    if (!enabled || !batteryController.isPluggedIn) {
+                        batteryController.setPowerSaveMode(enabled)
+                    }
+                },
             ),
             FeatureHandler(
                 AxPlatformFeature.ZEN,
@@ -173,8 +197,13 @@ class AxPlatformFeatureController @Inject constructor(
             ),
             FeatureHandler(
                 AxPlatformFeature.AOD,
-                toggle = { stateManager.toggleSecure(Settings.Secure.DOZE_ALWAYS_ON) },
-                setEnabled = { enabled -> stateManager.setSecureBool(Settings.Secure.DOZE_ALWAYS_ON, enabled) },
+                isSupported = {
+                    context.resources.getBoolean(
+                        com.android.internal.R.bool.config_dozeAlwaysOnDisplayAvailable
+                    )
+                },
+                toggle = ::toggleAod,
+                setEnabled = ::setAodEnabled,
             ),
             FeatureHandler(
                 AxPlatformFeature.AMBIENT_DISPLAY,
@@ -198,6 +227,7 @@ class AxPlatformFeatureController @Inject constructor(
             ),
             FeatureHandler(
                 AxPlatformFeature.NIGHT_LIGHT,
+                isSupported = { ColorDisplayManager.isNightDisplayAvailable(context) },
                 toggle = { colorDisplayManager.setNightDisplayActivated(!colorDisplayManager.isNightDisplayActivated) },
                 setEnabled = { enabled -> colorDisplayManager.setNightDisplayActivated(enabled) },
             ),
@@ -213,6 +243,7 @@ class AxPlatformFeatureController @Inject constructor(
             ),
             FeatureHandler(
                 AxPlatformFeature.REDUCE_BRIGHTNESS,
+                isSupported = { ColorDisplayManager.isReduceBrightColorsAvailable(context) },
                 toggle = { stateManager.toggleSecure(SETTING_REDUCE_BRIGHT) },
                 setEnabled = { enabled -> stateManager.setSecureBool(SETTING_REDUCE_BRIGHT, enabled) },
             ),
@@ -270,8 +301,8 @@ class AxPlatformFeatureController @Inject constructor(
             ),
             FeatureHandler(
                 AxPlatformFeature.CAFFEINE,
-                toggle = { setCaffeineEnabled(!wakeLock.isHeld) },
-                setEnabled = ::setCaffeineEnabled,
+                toggle = caffeineController::toggle,
+                setEnabled = caffeineController::setEnabled,
             ),
             FeatureHandler(
                 AxPlatformFeature.VPN,
@@ -316,13 +347,48 @@ class AxPlatformFeatureController @Inject constructor(
 
     var latestAccessPoints: List<WifiEntry> = emptyList()
 
-    val supportedFeatures: Array<String> by lazy { handlers.keys.toTypedArray() }
+    @Volatile
+    var supportedFeatures: Array<String> = emptyArray()
+        get() = field.takeIf { it.isNotEmpty() } ?: handlers.keys.toTypedArray()
+        private set
+
+    fun updateAvailableFeatures(
+        availableSpecs: Set<String>,
+        stockSpecs: Set<String>,
+    ): Array<String> {
+        val filtered = handlers.keys.filter { feature ->
+            when (feature) {
+                AxPlatformFeature.RINGER_MODE -> true
+                AxPlatformFeature.WIFI ->
+                    if ("wifi" in stockSpecs) "wifi" in availableSpecs
+                    else "internet" in availableSpecs
+                AxPlatformFeature.BATTERY_SAVER ->
+                    "battery" in availableSpecs || "battery_saver" in availableSpecs
+                AxPlatformFeature.DATA_SAVER ->
+                    "saver" in availableSpecs || "data_saver" in availableSpecs
+                else -> AxPlatformFeature.getTileSpecs(feature).any { it in availableSpecs }
+            }
+        }.toTypedArray()
+        supportedFeatures = filtered
+        return filtered
+    }
 
     fun toggle(feature: String) {
+        if (AxPlatformFeature.isCustomFeature(feature)) {
+            customTileController.toggle(feature)
+            return
+        }
         handlers[feature]?.toggle?.invoke() ?: Log.w(TAG, "Unknown toggle: $feature")
     }
 
     fun setEnabled(feature: String, enabled: Boolean) {
+        if (AxPlatformFeature.isCustomFeature(feature)) {
+            val current = stateManager.getState(feature).getBoolean(AxFeatureState.KEY_ACTIVE, false)
+            if (current != enabled) {
+                customTileController.toggle(feature)
+            }
+            return
+        }
         handlers[feature]?.setEnabled?.invoke(enabled) ?: Log.w(TAG, "Unknown setEnabled: $feature")
     }
 
@@ -332,6 +398,8 @@ class AxPlatformFeatureController @Inject constructor(
 
     fun performAction(feature: String, param: String) {
         when (feature) {
+            AxPlatformClient.ACTION_CUSTOM_TILES_LISTEN ->
+                customTileController.setExplicitListeningSpecs(param)
             AxPlatformClient.ACTION_WIFI_CONNECT ->
                 latestAccessPoints
                     .find { it.getKey() == param || it.getTitle() == param }
@@ -363,7 +431,7 @@ class AxPlatformFeatureController @Inject constructor(
                 sensorPrivacyController.setSensorBlocked(
                     SensorPrivacyManager.Sources.QS_TILE,
                     sensor,
-                    enabled,
+                    !enabled,
                 )
             },
         )
@@ -372,7 +440,9 @@ class AxPlatformFeatureController @Inject constructor(
         AxFeatureState.fromBundle(stateManager.getState(feature))
 
     private fun setFlashlightEnabled(enabled: Boolean) {
-        if (flashlightController.hasFlashlight()) flashlightController.setFlashlight(enabled)
+        if (flashlightController.hasFlashlight() && flashlightController.isAvailable) {
+            flashlightController.setFlashlight(enabled)
+        }
     }
 
     private fun setZenMode(mode: Int) {
@@ -415,13 +485,26 @@ class AxPlatformFeatureController @Inject constructor(
         stateManager.broadcastBool(AxPlatformFeature.READING_MODE, enabled)
     }
 
-    private fun setCaffeineEnabled(enabled: Boolean) {
-        if (enabled && !wakeLock.isHeld) {
-            wakeLock.acquire(CAFFEINE_DURATION_MS)
-        } else if (!enabled && wakeLock.isHeld) {
-            wakeLock.release()
-        }
-        stateManager.broadcastBool(AxPlatformFeature.CAFFEINE, wakeLock.isHeld)
+    private fun toggleAod() {
+        val currentMode =
+            stateManager.getSecureInt(
+                AodScheduleController.AOD_SCHEDULE_MODE,
+                AodScheduleController.MODE_DISABLED,
+            )
+        val nextMode = (currentMode + 1) % 5
+        stateManager.setSecureInt(AodScheduleController.AOD_SCHEDULE_MODE, nextMode)
+        stateManager.setSecureBool(
+            Settings.Secure.DOZE_ALWAYS_ON,
+            nextMode != AodScheduleController.MODE_DISABLED,
+        )
+    }
+
+    private fun setAodEnabled(enabled: Boolean) {
+        val mode =
+            if (enabled) AodScheduleController.MODE_ALWAYS
+            else AodScheduleController.MODE_DISABLED
+        stateManager.setSecureInt(AodScheduleController.AOD_SCHEDULE_MODE, mode)
+        stateManager.setSecureBool(Settings.Secure.DOZE_ALWAYS_ON, enabled)
     }
 
     private fun disconnectVpn() {
@@ -515,5 +598,171 @@ class AxPlatformFeatureController @Inject constructor(
 
         fun isDarkMode(config: Configuration): Boolean =
             (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+}
+
+@SysUISingleton
+class AxCaffeineController @Inject constructor(
+    powerManager: PowerManager,
+    broadcastDispatcher: BroadcastDispatcher,
+) {
+
+    interface Listener {
+        fun onCaffeineStateChanged(active: Boolean)
+        fun onCaffeineTick() {}
+    }
+
+    @Suppress("DEPRECATION")
+    private val wakeLock: PowerManager.WakeLock =
+        powerManager.newWakeLock(PowerManager.FULL_WAKE_LOCK, "AxPlatform:Caffeine")
+    private val listeners = CopyOnWriteArrayList<Listener>()
+
+    private var countdownTimer: CountDownTimer? = null
+    private var durationIndex = -1
+    private var lastClickTime = -1L
+
+    @Volatile
+    var secondsRemaining: Int = 0
+        private set
+
+    val isActive: Boolean
+        @Synchronized get() = wakeLock.isHeld
+
+    init {
+        broadcastDispatcher.registerReceiver(
+            object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context, intent: Intent) {
+                    if (Intent.ACTION_SCREEN_OFF == intent.action) {
+                        setEnabled(false)
+                    }
+                }
+            },
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+        )
+    }
+
+    fun addListener(listener: Listener) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    @Synchronized
+    fun handleClick() {
+        val now = SystemClock.elapsedRealtime()
+        val wasActive = wakeLock.isHeld
+        if (wasActive && lastClickTime != -1L && now - lastClickTime < CYCLE_WINDOW_MS) {
+            durationIndex++
+            if (durationIndex >= DURATIONS_SEC.size) {
+                durationIndex = -1
+                stopCountdownLocked()
+                if (wakeLock.isHeld) wakeLock.release()
+            } else {
+                if (!wakeLock.isHeld) wakeLock.acquire()
+                startCountdownLocked(DURATIONS_SEC[durationIndex])
+            }
+        } else {
+            if (wasActive) {
+                durationIndex = -1
+                stopCountdownLocked()
+                wakeLock.release()
+            } else {
+                durationIndex = 0
+                wakeLock.acquire()
+                startCountdownLocked(DURATIONS_SEC[0])
+            }
+        }
+        lastClickTime = now
+        val nowActive = wakeLock.isHeld
+        if (wasActive != nowActive) {
+            notifyStateChanged(nowActive)
+        } else {
+            notifyTick()
+        }
+    }
+
+    @Synchronized
+    fun handleLongClick() {
+        val wasActive = wakeLock.isHeld
+        if (wasActive && durationIndex == INFINITE_DURATION_INDEX) return
+        if (!wasActive) wakeLock.acquire()
+        durationIndex = INFINITE_DURATION_INDEX
+        startCountdownLocked(DURATIONS_SEC[INFINITE_DURATION_INDEX])
+        if (!wasActive) {
+            notifyStateChanged(true)
+        } else {
+            notifyTick()
+        }
+    }
+
+    @Synchronized
+    fun toggle() {
+        setEnabled(!wakeLock.isHeld)
+    }
+
+    @Synchronized
+    fun setEnabled(enabled: Boolean) {
+        val wasActive = wakeLock.isHeld
+        if (enabled && !wasActive) {
+            durationIndex = 0
+            wakeLock.acquire()
+            startCountdownLocked(DURATIONS_SEC[0])
+        } else if (!enabled && wasActive) {
+            durationIndex = -1
+            stopCountdownLocked()
+            wakeLock.release()
+        }
+        val nowActive = wakeLock.isHeld
+        if (wasActive != nowActive) {
+            notifyStateChanged(nowActive)
+        }
+    }
+
+    fun formatRemainingTime(): String {
+        val secs = secondsRemaining
+        if (secs == -1) return "\u221E"
+        return String.format("%02d:%02d", (secs / 60) % 60, secs % 60)
+    }
+
+    private fun startCountdownLocked(durationSec: Int) {
+        stopCountdownLocked()
+        secondsRemaining = durationSec
+        if (durationSec == -1) return
+        countdownTimer =
+            object : CountDownTimer(durationSec * 1000L, 1000L) {
+                    override fun onTick(millisUntilFinished: Long) {
+                        secondsRemaining = (millisUntilFinished / 1000L).toInt()
+                        notifyTick()
+                    }
+
+                    override fun onFinish() {
+                        setEnabled(false)
+                    }
+                }
+                .start()
+    }
+
+    private fun stopCountdownLocked() {
+        countdownTimer?.cancel()
+        countdownTimer = null
+    }
+
+    private fun notifyStateChanged(active: Boolean) {
+        listeners.forEach {
+            it.onCaffeineStateChanged(active)
+            it.onCaffeineTick()
+        }
+    }
+
+    private fun notifyTick() {
+        listeners.forEach { it.onCaffeineTick() }
+    }
+
+    companion object {
+        private const val CYCLE_WINDOW_MS = 5_000L
+        private val DURATIONS_SEC = intArrayOf(5 * 60, 10 * 60, 30 * 60, -1)
+        private val INFINITE_DURATION_INDEX = DURATIONS_SEC.size - 1
     }
 }

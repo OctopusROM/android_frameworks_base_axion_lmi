@@ -48,13 +48,33 @@ class AxPlatformFeatureMapper @Inject constructor(
         })
     }
 
+    private fun resolveConfigSpec(feature: String): String? {
+        val preferred = when (feature) {
+            AxPlatformFeature.WIFI -> listOf("wifi", "internet")
+            AxPlatformFeature.BATTERY_SAVER -> listOf("battery", "battery_saver")
+            AxPlatformFeature.DATA_SAVER -> listOf("saver", "data_saver")
+            else -> AxPlatformFeature.getTileSpecs(feature).toList()
+        }
+        return preferred.firstOrNull { qsTileConfigProvider.hasConfig(it) }
+    }
+
     override fun getLabel(feature: String): String? {
         labelCache[feature]?.let { return it }
-        val tileSpec = AxPlatformFeature.getPrimaryTileSpec(feature) ?: return null
-        if (!qsTileConfigProvider.hasConfig(tileSpec)) return null
+        if (feature == AxPlatformFeature.RINGER_MODE) {
+            return context.getString(R.string.volume_ringer_status_normal).also {
+                labelCache[feature] = it
+            }
+        }
+        val tileSpec = resolveConfigSpec(feature) ?: return null
         val labelRes = qsTileConfigProvider.getConfig(tileSpec).uiConfig.labelRes
         if (labelRes == Resources.ID_NULL) return null
         return context.getString(labelRes).also { labelCache[feature] = it }
+    }
+
+    override fun getIconRes(feature: String): Int {
+        val tileSpec = resolveConfigSpec(feature) ?: return 0
+        val iconRes = qsTileConfigProvider.getConfig(tileSpec).uiConfig.iconRes
+        return if (iconRes == Resources.ID_NULL) 0 else iconRes
     }
 
     override fun getSecondaryLabel(feature: String, state: Bundle): String? = when (feature) {
@@ -91,6 +111,15 @@ class AxPlatformFeatureMapper @Inject constructor(
                 AudioManager.RINGER_MODE_SILENT ->
                     context.getString(R.string.volume_ringer_status_silent)
                 else -> context.getString(R.string.volume_ringer_status_normal)
+            }
+        }
+        AxPlatformFeature.AOD -> state.getString("aodStatus")?.takeIf { it.isNotEmpty() }
+        AxPlatformFeature.CAMERA_PRIVACY,
+        AxPlatformFeature.MIC_PRIVACY -> {
+            if (state.getBoolean(AxFeatureState.KEY_ACTIVE, true)) {
+                context.getString(R.string.quick_settings_camera_mic_available)
+            } else {
+                context.getString(R.string.quick_settings_camera_mic_blocked)
             }
         }
         AxPlatformFeature.POWER_SHARE -> {
