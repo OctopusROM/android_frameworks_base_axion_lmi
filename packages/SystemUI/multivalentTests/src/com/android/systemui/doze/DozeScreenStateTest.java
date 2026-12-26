@@ -119,6 +119,55 @@ public class DozeScreenStateTest extends SysuiTestCase {
         assertEquals(Display.STATE_OFF, mServiceFake.screenState);
     }
 
+    private void startScreenOffCapture() {
+        ArgumentCaptor<UdfpsController.Callback> callback =
+                ArgumentCaptor.forClass(UdfpsController.Callback.class);
+        verify(mUdfpsController).addCallback(callback.capture());
+        when(mUdfpsController.isScreenOffUdfpsCapture()).thenReturn(true);
+        mHandlerFake.setMode(QUEUEING);
+        callback.getValue().onFingerDown();
+    }
+
+    @Test
+    public void screenOffCapture_powersDisplayTemporarilyWithoutWakingDevice() {
+        mScreen.transitionTo(UNINITIALIZED, INITIALIZED);
+        mScreen.transitionTo(INITIALIZED, DOZE);
+
+        startScreenOffCapture();
+
+        assertEquals(Display.STATE_ON, mServiceFake.screenState);
+        assertFalse(mServiceFake.requestedWakeup);
+        assertTrue(mWakeLock.isHeld());
+        mHandlerFake.dispatchQueuedMessages();
+        assertEquals(Display.STATE_OFF, mServiceFake.screenState);
+        assertFalse(mWakeLock.isHeld());
+    }
+
+    @Test
+    public void screenOffCapture_finishCancelsDisplayRestore() {
+        mScreen.transitionTo(UNINITIALIZED, INITIALIZED);
+        mScreen.transitionTo(INITIALIZED, DOZE);
+        startScreenOffCapture();
+
+        mScreen.transitionTo(DOZE, FINISH);
+        mServiceFake.screenStateSet = false;
+        mHandlerFake.dispatchQueuedMessages();
+
+        assertFalse(mServiceFake.screenStateSet);
+        assertFalse(mWakeLock.isHeld());
+    }
+
+    @Test
+    public void screenOffCapture_doesNotOverrideAod() {
+        mScreen.transitionTo(UNINITIALIZED, INITIALIZED);
+        mScreen.transitionTo(INITIALIZED, DOZE_AOD);
+
+        startScreenOffCapture();
+        mHandlerFake.dispatchQueuedMessages();
+
+        assertEquals(Display.STATE_DOZE_SUSPEND, mServiceFake.screenState);
+    }
+
     @Test
     public void testScreen_onInAod() {
         mScreen.transitionTo(UNINITIALIZED, INITIALIZED);

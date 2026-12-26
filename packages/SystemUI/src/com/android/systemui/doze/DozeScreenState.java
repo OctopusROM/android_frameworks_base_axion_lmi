@@ -88,6 +88,36 @@ public class DozeScreenState implements DozeMachine.Part {
 
     private int mPendingScreenState = Display.STATE_UNKNOWN;
     private SettableWakeLock mWakeLock;
+    private boolean mInDoze;
+    private final Runnable mRestoreScreenOff = () -> {
+        if (mInDoze) {
+            applyScreenState(Display.STATE_OFF);
+        }
+    };
+
+    private final UdfpsController.Callback mUdfpsCallback = new UdfpsController.Callback() {
+        @Override
+        public void onFingerDown() {
+            if (!mInDoze || mUdfpsController == null
+                    || !mUdfpsController.isScreenOffUdfpsCapture()) {
+                return;
+            }
+            // A powered-off panel cannot present the optical HBM layer. Power just the
+            // display through DozeService, without waking keyguard or pulsing the clock.
+            mDozeHost.cancelGentleSleep();
+            mHandler.removeCallbacks(mApplyPendingScreenState);
+            mHandler.removeCallbacks(mRestoreScreenOff);
+            applyScreenState(Display.STATE_ON);
+            mWakeLock.setAcquired(true);
+            mHandler.postDelayed(mRestoreScreenOff, UDFPS_DISPLAY_STATE_DELAY);
+        }
+
+        @Override
+        public void onFingerUp() {
+            // Capture completion precedes authentication. Let the bounded window expire
+            // rather than blanking the panel just before a successful wake-and-unlock.
+        }
+    };
 
     @Inject
     public DozeScreenState(
@@ -121,8 +151,12 @@ public class DozeScreenState implements DozeMachine.Part {
     }
 
     private void updateUdfpsController() {
+        if (mUdfpsController != null) {
+            mUdfpsController.removeCallback(mUdfpsCallback);
+        }
         if (mAuthController.isUdfpsEnrolled(mSelectedUserInteractor.getSelectedUserId())) {
             mUdfpsController = mUdfpsControllerProvider.get();
+            mUdfpsController.addCallback(mUdfpsCallback);
         } else {
             mUdfpsController = null;
         }
@@ -130,11 +164,22 @@ public class DozeScreenState implements DozeMachine.Part {
 
     @Override
     public void destroy() {
+        mInDoze = false;
+        mHandler.removeCallbacks(mRestoreScreenOff);
+        mWakeLock.setAcquired(false);
+        if (mUdfpsController != null) {
+            mUdfpsController.removeCallback(mUdfpsCallback);
+        }
         mAuthController.removeCallback(mAuthControllerCallback);
     }
 
     @Override
     public void transitionTo(DozeMachine.State oldState, DozeMachine.State newState) {
+        if (mInDoze) {
+            mHandler.removeCallbacks(mRestoreScreenOff);
+            mWakeLock.setAcquired(false);
+        }
+        mInDoze = newState == DOZE;
         int screenState = newState.screenState(mParameters);
         mDozeHost.cancelGentleSleep();
 

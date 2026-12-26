@@ -1109,6 +1109,13 @@ public class UdfpsController implements DozeReceiver, Dumpable {
         return mOnFingerDown;
     }
 
+    /** Whether the current optical keyguard scan needs illumination while the device sleeps. */
+    public boolean isScreenOffUdfpsCapture() {
+        return mIsAodInterruptActive && mUdfpsVendorCode >= 0 && isOptical()
+                && mOverlay != null && mOverlay.getRequestReason() == REASON_AUTH_KEYGUARD
+                && isScreenOffUnlockEnabled();
+    }
+
     private void dispatchOnUiReady(long requestId) {
         mFingerprintManager.onUdfpsUiEvent(FingerprintManager.UDFPS_UI_READY, requestId,
                 mSensorProps.sensorId);
