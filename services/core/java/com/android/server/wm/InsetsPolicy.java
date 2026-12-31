@@ -441,7 +441,35 @@ class InsetsPolicy {
         }
 
         final @WindowConfiguration.WindowingMode int windowingMode = target.getWindowingMode();
-        if (WindowConfiguration.isFloating(windowingMode)
+        final Task targetTask = target.getTask();
+        if (targetTask != null && targetTask.isAxFlexibleTask()) {
+            final InsetsState newState = new InsetsState();
+            if (mDisplayContent.getImeInputTarget() instanceof WindowState imeTarget
+                    && (target == imeTarget || targetTask == imeTarget.getTask())
+                    && imeTarget.isRequestedVisible(WindowInsets.Type.ime())) {
+                final InsetsSource rawIme = state.peekSource(ID_IME);
+                if (rawIme != null && rawIme.isVisible() && !rawIme.getFrame().isEmpty()) {
+                    final Task rootTask = targetTask.getRootTask();
+                    final android.graphics.Rect logicalBounds = targetTask.getBounds();
+                    final int adjustedTop = com.android.server.axfreeform.AxFreeformService
+                            .computeAdjustedImeTopForTask(
+                                    rootTask != null ? rootTask.mTaskId : -1,
+                                    targetTask.mTaskId,
+                                    logicalBounds,
+                                    rawIme.getFrame().top);
+                    if (adjustedTop >= 0) {
+                        final InsetsSource scaledIme = new InsetsSource(rawIme);
+                        scaledIme.setFrame(
+                                logicalBounds.left,
+                                adjustedTop,
+                                logicalBounds.right,
+                                logicalBounds.bottom);
+                        newState.addSource(scaledIme);
+                    }
+                }
+            }
+            state = newState;
+        } else if (WindowConfiguration.isFloating(windowingMode)
                 || (windowingMode == WINDOWING_MODE_MULTI_WINDOW && target.isAlwaysOnTop())) {
             // Keep frames, caption, and IME.
             int types = WindowInsets.Type.captionBar();
@@ -697,6 +725,12 @@ class InsetsPolicy {
             // and we will dispatch the real visibility of status bar to the client.
             return mHidingPermanentControlTarget;
         }
+        if (focusedWin != null && focusedWin.getTask() != null
+                && focusedWin.getTask().isAxFlexibleTask()
+                && mPolicy.getTopFullscreenOpaqueWindow() != null
+                && (notificationShade == null || !notificationShade.canReceiveKeys())) {
+            return mPolicy.getTopFullscreenOpaqueWindow();
+        }
         if (!canBeTopFullscreenOpaqueWindow(focusedWin)
                 && mPolicy.topAppHidesSystemBar(Type.statusBars())
                 && (notificationShade == null || !notificationShade.canReceiveKeys())) {
@@ -772,6 +806,12 @@ class InsetsPolicy {
             return mHidingPermanentControlTarget;
         }
         final WindowState notificationShade = mPolicy.getNotificationShade();
+        if (focusedWin != null && focusedWin.getTask() != null
+                && focusedWin.getTask().isAxFlexibleTask()
+                && mPolicy.getTopFullscreenOpaqueWindow() != null
+                && (notificationShade == null || !notificationShade.canReceiveKeys())) {
+            return mPolicy.getTopFullscreenOpaqueWindow();
+        }
         if (!canBeTopFullscreenOpaqueWindow(focusedWin)
                 && mPolicy.topAppHidesSystemBar(Type.navigationBars())
                 && (notificationShade == null || !notificationShade.canReceiveKeys())) {

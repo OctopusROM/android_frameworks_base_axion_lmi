@@ -9453,6 +9453,38 @@ public class WindowManagerService extends IWindowManager.Stub
         }
     }
 
+    void flushPendingOutsideFocusForFlexibleLocked() {
+        final Runnable pending = mPointerDownOutsideFocusRunnable;
+        if (pending == null) {
+            return;
+        }
+        final WindowState curFocus = getFocusedWindowLocked();
+        if (curFocus != null && curFocus.getTask() != null
+                && curFocus.getTask().isAxFlexibleTask()) {
+            clearPointerDownOutsideFocusRunnable();
+            pending.run();
+        }
+    }
+
+    public void notifyFlexibleTaskInsetsChanged(int rootTaskId, int leafTaskId) {
+        synchronized (mGlobalLock) {
+            Task target = leafTaskId > 0 ? mRoot.anyTaskForId(leafTaskId) : null;
+            if (target == null && rootTaskId > 0) {
+                target = mRoot.anyTaskForId(rootTaskId);
+            }
+            if (target == null) {
+                return;
+            }
+            final Task root = target.getRootTask() != null ? target.getRootTask() : target;
+            final ArraySet<WindowState> changedWindows = new ArraySet<>();
+            root.forAllWindows(changedWindows::add, true /* topToBottom */);
+            final DisplayContent dc = root.getDisplayContent();
+            if (dc != null && !changedWindows.isEmpty()) {
+                dc.getInsetsStateController().notifyInsetsChanged(changedWindows);
+            }
+        }
+    }
+
     private boolean shouldDelayTouchOutside(InputTarget t) {
         final ActivityRecord activity = t.getActivityRecord();
         final Task task = activity != null ? activity.getTask() : null;
@@ -9475,7 +9507,8 @@ public class WindowManagerService extends IWindowManager.Stub
         // the gesture zones, delay handling the touch-outside event to prevent refocusing the
         // the non-top windows during the gesture.
         final boolean shouldDelayTouchForFreeform =
-                task != null && task.getWindowingMode() == WINDOWING_MODE_FREEFORM;
+                task != null && task.getWindowingMode() == WINDOWING_MODE_FREEFORM
+                        && !task.isAxFlexibleTask();
 
         // If non of the above cases are true, handle the touch-outside event directly.
         return shouldDelayTouchForEmbeddedActivity || shouldDelayTouchForFreeform;
@@ -9536,6 +9569,17 @@ public class WindowManagerService extends IWindowManager.Stub
             WindowState curFocusedWindow = getFocusedWindow();
             if (curFocusedWindow != null && homeTda != null
                     && curFocusedWindow.isDescendantOf(homeTda)) {
+                if (curFocusedWindow.getTask() != null
+                        && curFocusedWindow.getTask().isAxFlexibleTask()) {
+                    final ActivityRecord homeActivity = touchedActivity != null
+                            ? touchedActivity : task.topRunningActivity();
+                    if (homeActivity != null && task.getDisplayContent() != null) {
+                        mAtmService.setLastResumedActivityUncheckLocked(
+                                homeActivity, "tapHomeBehindFlexible");
+                        task.getDisplayContent().setFocusedApp(homeActivity);
+                        updateFocusedWindowLocked(UPDATE_FOCUS_NORMAL, true);
+                    }
+                }
                 return;
             }
         }
