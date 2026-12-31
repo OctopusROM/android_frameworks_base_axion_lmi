@@ -117,7 +117,19 @@ public class AmbientDisplayConfiguration {
                 || doubleTapGestureEnabled(user)
                 || quickPickupSensorEnabled(user)
                 || screenOffUdfpsEnabled(user)
+                || vendorUdfpsNeedsDoze(user)
                 || anyPulseModeEnabled(user);
+    }
+
+    // Some optical sensors report presses through the fingerprint HAL, not a
+    // SensorManager long-press sensor. Keep the display-off DozeService available
+    // for the bounded illumination request even with AOD and all pulses disabled.
+    private boolean vendorUdfpsNeedsDoze(int user) {
+        return mScreenOffUdfpsAvailable && TextUtils.isEmpty(udfpsLongPressSensorType())
+                && ambientDisplayAvailable()
+                && boolSetting(SCREEN_OFF_UNLOCK_UDFPS_ENABLED, user,
+                        mContext.getResources().getBoolean(
+                                R.bool.config_screen_off_udfps_default_on) ? 1 : 0);
     }
 
     /** @hide */
