@@ -56,6 +56,7 @@ import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.Slog;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -641,6 +642,13 @@ public class UdfpsController implements DozeReceiver, Dumpable {
                 (TouchProcessorResult.ProcessedTouch) result;
         final NormalizedTouchData data = processedTouch.getTouchData();
 
+        if (mOverlay.getRequestReason() == REASON_AUTH_BP
+                && (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                || processedTouch.getEvent() != InteractionEvent.UNCHANGED)) {
+            Slog.d(TAG, "UDFPS touch requestId=" + requestId + " action=" + event.getActionMasked()
+                    + " result=" + processedTouch.getEvent() + " alreadyDown=" + mOnFingerDown);
+        }
+
         boolean shouldPilfer = false;
         mActivePointerId = processedTouch.getPointerOnSensorId();
         switch (processedTouch.getEvent()) {
@@ -1211,6 +1219,12 @@ public class UdfpsController implements DozeReceiver, Dumpable {
         Trace.endAsyncSection("UdfpsController.e2e.onPointerDown", 0);
 
         final View view = mOverlay.getTouchOverlay();
+        if (isOptical() && mOverlay.getRequestReason() == REASON_AUTH_BP) {
+            Slog.d(TAG, "UDFPS illumination requestId=" + requestId
+                    + " overlay=" + (view instanceof UdfpsTouchOverlay)
+                    + " attached=" + (view != null && view.isAttachedToWindow())
+                    + " bypassDisplayConfig=" + mIgnoreRefreshRate);
+        }
         if (isOptical() && view instanceof UdfpsTouchOverlay udfpsView) {
             if (mIgnoreRefreshRate) {
                 dispatchOnUiReady(requestId);

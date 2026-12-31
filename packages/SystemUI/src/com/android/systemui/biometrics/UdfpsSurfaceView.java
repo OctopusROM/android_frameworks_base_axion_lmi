@@ -26,6 +26,7 @@ import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.util.Slog;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -116,6 +117,9 @@ public class UdfpsSurfaceView extends SurfaceView implements SurfaceHolder.Callb
         if (mHasValidSurface) {
             doIlluminate(onDisplayConfigured);
         } else {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Slog.d(TAG, "UDFPS waiting for illumination surface");
+            }
             mAwaitingSurfaceToStartIllumination = true;
             mOnDisplayConfigured = onDisplayConfigured;
         }
@@ -127,6 +131,9 @@ public class UdfpsSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             return;
         }
 
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Slog.d(TAG, "UDFPS illumination surface valid=" + mHolder.getSurface().isValid());
+        }
         mGhbmIlluminationListener.enableGhbm(mHolder.getSurface(), onDisplayConfigured);
     }
 
@@ -154,6 +161,9 @@ public class UdfpsSurfaceView extends SurfaceView implements SurfaceHolder.Callb
             if (canvas != null) {
                 mHolder.unlockCanvasAndPost(canvas);
             }
+        }
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Slog.d(TAG, "UDFPS illumination buffer posted");
         }
     }
 }

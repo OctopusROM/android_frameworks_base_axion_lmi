@@ -231,6 +231,12 @@ public class FingerprintAuthenticationClient
 
     @Override
     public void onAcquired(@FingerprintAcquired int acquiredInfo, int vendorCode) {
+        if (isBiometricPrompt() && mSensorProps.isAnyUdfpsType()
+                && (acquiredInfo == FINGERPRINT_ACQUIRED_VENDOR
+                || acquiredInfo == BiometricFingerprintConstants.FINGERPRINT_ACQUIRED_TOO_FAST)) {
+            Slog.d(TAG, "UDFPS acquired requestId=" + getRequestId() + " info=" + acquiredInfo
+                    + " vendor=" + vendorCode + " pointerDown=" + mIsPointerDown);
+        }
         mAuthenticationStateListeners.onAuthenticationAcquired(
                 new AuthenticationAcquiredInfo.Builder(BiometricSourceType.FINGERPRINT,
                         getRequestReason(), acquiredInfo).build()
@@ -363,6 +369,9 @@ public class FingerprintAuthenticationClient
     @Override
     public void onPointerDown(PointerContext pc) {
         try {
+            if (isBiometricPrompt()) {
+                Slog.d(TAG, "UDFPS pointer down requestId=" + getRequestId());
+            }
             mIsPointerDown = true;
             mState = STATE_STARTED;
 
@@ -418,6 +427,9 @@ public class FingerprintAuthenticationClient
         try {
             if (event == FingerprintManager.UDFPS_UI_READY) {
                 getFreshDaemon().getSession().onUiReady();
+                if (isBiometricPrompt()) {
+                    Slog.d(TAG, "UDFPS framework UI ready requestId=" + getRequestId());
+                }
             }
         } catch (RemoteException e) {
             Slog.e(TAG, "Remote exception", e);
