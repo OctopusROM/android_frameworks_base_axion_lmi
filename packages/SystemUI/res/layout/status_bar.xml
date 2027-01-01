@@ -95,7 +95,6 @@
                         android:id="@+id/clock"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="@dimen/status_bar_left_clock_margin_start"
                         android:minHeight="@dimen/status_bar_system_icons_height"
                         android:layout_gravity="center_vertical"
                         android:textAppearance="@style/TextAppearance.StatusBar.Default"
